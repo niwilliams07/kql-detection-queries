@@ -1,0 +1,44 @@
+// Title: Successful Sign-In from Unfamiliar Location or ASN
+// Data Source: Entra ID Sign-in Logs (SigninLogs)
+// MITRE ATT&CK: T1078 (Valid Accounts)
+// Description: Compares recent successful interactive sign-ins against a 14-day
+//              historical baseline per user to surface anomalous geography or ISP shifts.
+
+let BaselinePeriod = 14d;
+let LookbackWindow = 1d;
+
+// Build baseline of known Countries and ASNs per user prior to the lookback window
+let KnownBaseline =
+    SigninLogs
+    | where TimeGenerated between (ago(BaselinePeriod) .. ago(LookbackWindow))
+    | where ResultType == 0
+    | where IsInteractive == true
+    | extend Country = tostring(LocationDetails.countryOrRegion)
+    | summarize
+        KnownCountries = make_set(Country, 50),
+        KnownASNs = make_set(AutonomousSystemNumber, 50)
+        by UserPrincipalName;
+
+// Evaluate recent interactive sign-ins against the historical baseline
+SigninLogs
+| where TimeGenerated >= ago(LookbackWindow)
+| where ResultType == 0
+| where IsInteractive == true
+| extend
+    Country = tostring(LocationDetails.countryOrRegion),
+    City = tostring(LocationDetails.city)
+| join kind=leftouter KnownBaseline on UserPrincipalName
+| where array_length(KnownCountries) > 0 // Exclude brand-new accounts with no history
+| where not(KnownCountries has Country) or not(KnownASNs has tostring(AutonomousSystemNumber))
+| project
+    TimeGenerated,
+    UserPrincipalName,
+    AppDisplayName,
+    IPAddress,
+    Country,
+    City,
+    AutonomousSystemNumber,
+    KnownCountries,
+    KnownASNs,
+    UserAgent
+| order by TimeGenerated desc
