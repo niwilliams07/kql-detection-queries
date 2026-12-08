@@ -1,0 +1,134 @@
+// Investigation Parameters - replace with target values
+let TargetUser = "username@example.com";
+let TargetDevice = "devicename";
+let TargetIP = "198.51.100.10";
+let StartTime = ago(7d);
+let EndTime = now();
+
+// 1. Office Activity: Inbox/transport rules, sent emails, and SharePoint file access
+let OfficeEvents =
+    OfficeActivity
+    | where TimeGenerated between (StartTime .. EndTime)
+    | where UserId =~ TargetUser or ClientIP == TargetIP
+    | where
+        (Workload =~ "Exchange" and Operation in~ ("New-InboxRule", "Set-InboxRule", "Enable-InboxRule", "New-TransportRule", "Send"))
+        or (Workload =~ "SharePoint" and Operation in~ ("FileAccessed", "FileDownloaded", "FileModified", "FileUploaded", "FileSyncDownloadedFull", "FileShared"))
+    | project
+        TimeGenerated,
+        SourceTable = "OfficeActivity",
+        Category = Workload,
+        Operation,
+        Actor = UserId,
+        DeviceOrClient = ClientIP,
+        IPAddress = ClientIP,
+        Target = coalesce(OfficeObjectId, ObjectId, ItemName, Parameters),
+        Details = pack_all();
+
+// 2. Endpoint File Creation Outside C:\ Drive on Target Device
+let NonCDriveFiles =
+    DeviceFileEvents
+    | where TimeGenerated between (StartTime .. EndTime)
+    | where DeviceName =~ TargetDevice
+    | where ActionType in~ ("FileCreated", "FileRenamed", "FileWritten")
+    | where FolderPath !~ "" and not(FolderPath startswith @"C:\")
+    | project
+        TimeGenerated,
+        SourceTable = "DeviceFileEvents",
+        Category = "FileSystem_NonCDrive",
+        Operation = ActionType,
+        Actor = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName),
+        DeviceOrClient = DeviceName,
+        IPAddress = TargetIP,
+        Target = FolderPath,
+        Details = pack_all();
+
+// 3. Suspicious Activity Tied to the IP Address (Sign-ins, Network, Audit, and Endpoint)
+let SuspiciousSignin =
+    SigninLogs
+    | where TimeGenerated between (StartTime .. EndTime)
+    | where IPAddress == TargetIP or UserPrincipalName =~ TargetUser
+    | where ResultType != 0 or RiskLevelDuringSignIn in~ ("medium", "high") or RiskLevelAggregated in~ ("medium", "high")
+    | project
+        TimeGenerated,
+        SourceTable = "SigninLogs",
+        Category = "Identity_Signin",
+        Operation = iff(ResultType == 0, "RiskySigninSuccess", strcat("FailedSignin_", ResultType)),
+        Actor = UserPrincipalName,
+        DeviceOrClient = tostring(DeviceDetail.displayName),
+        IPAddress,
+        Target = AppDisplayName,
+        Details = pack_all();
+
+let SuspiciousNetwork =
+    DeviceNetworkEvents
+    | where TimeGenerated between (StartTime .. EndTime)
+    | where DeviceName =~ TargetDevice or RemoteIP == TargetIP or LocalIP == TargetIP
+    | where
+        RemoteIP == TargetIP
+        or RemotePort in (4444, 1337, 8080, 8443, 5985, 5986, 3389, 22, 445)
+        or InitiatingProcessFileName in~ ("powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe")
+    | project
+        TimeGenerated,
+        SourceTable = "DeviceNetworkEvents",
+        Category = "Endpoint_Network",
+        Operation = ActionType,
+        Actor = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName),
+        DeviceOrClient = DeviceName,
+        IPAddress = coalesce(RemoteIP, LocalIP),
+        Target = strcat(RemoteUrl, " (", RemoteIP, ":", RemotePort, ")"),
+        Details = pack_all();
+
+let SuspiciousProcess =
+    DeviceProcessEvents
+    | where TimeGenerated between (StartTime .. EndTime)
+    | where DeviceName =~ TargetDevice
+    | where
+        ProcessCommandLine has_any ("-enc", "-encodedcommand", "downloadstring", "invoke-webrequest", "frombase64string", "whoami /priv", "net user", "lsass", "mimikatz", "rundll32", "regsvr32")
+        or InitiatingProcessFileName in~ ("wscript.exe", "cscript.exe", "mshta.exe")
+    | project
+        TimeGenerated,
+        SourceTable = "DeviceProcessEvents",
+        Category = "Endpoint_Process",
+        Operation = ActionType,
+        Actor = coalesce(InitiatingProcessAccountUpn, InitiatingProcessAccountName),
+        DeviceOrClient = DeviceName,
+        IPAddress = TargetIP,
+        Target = ProcessCommandLine,
+        Details = pack_all();
+
+let AuditFromIP =
+    AuditLogs
+    | where TimeGenerated between (StartTime .. EndTime)
+    | extend CallerIP = tostring(InitiatedBy.user.ipAddress)
+    | extend CallerUPN = tostring(InitiatedBy.user.userPrincipalName)
+    | where CallerIP == TargetIP or CallerUPN =~ TargetUser
+    | project
+        TimeGenerated,
+        SourceTable = "AuditLogs",
+        Category = "Directory_Audit",
+        Operation = OperationName,
+        Actor = CallerUPN,
+        DeviceOrClient = CallerIP,
+        IPAddress = CallerIP,
+        Target = tostring(TargetResources[0].displayName),
+        Details = pack_all();
+
+// Combine all correlated events into a single chronological timeline
+union
+    OfficeEvents,
+    NonCDriveFiles,
+    SuspiciousSignin,
+    SuspiciousNetwork,
+    SuspiciousProcess,
+    AuditFromIP
+| order by TimeGenerated desc
+| project
+    TimeGenerated,
+    SourceTable,
+    Category,
+    Operation,
+    Actor,
+    DeviceOrClient,
+    IPAddress,
+    Target,
+    Details
