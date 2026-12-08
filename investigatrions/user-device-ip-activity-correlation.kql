@@ -1,3 +1,8 @@
+// Title: Cross-Domain User, Device, and IP Activity Correlation
+// Data Source: Microsoft Sentinel / Defender XDR (OfficeActivity, DeviceFileEvents, DeviceNetworkEvents, DeviceProcessEvents, SigninLogs, AuditLogs)
+// MITRE ATT&CK: T1078 (Valid Accounts), T1114.003 (Email Forwarding Rule), T1052 (Exfiltration Over Physical Medium), T1059 (Command and Scripting Interpreter)
+// Description: Correlates activity across cloud email/SharePoint, endpoint file creation outside C:\, process execution, and network/identity logs for a target user, device, and IP address into a unified investigation timeline.
+
 // Investigation Parameters - replace with target values
 let TargetUser = "username@example.com";
 let TargetDevice = "devicename";
