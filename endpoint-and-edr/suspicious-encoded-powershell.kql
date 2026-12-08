@@ -1,0 +1,27 @@
+// Title: Suspicious Encoded or Download-Cradle PowerShell Execution
+// Data Source: Microsoft Defender for Endpoint (DeviceProcessEvents)
+// MITRE ATT&CK: T1059.001 (PowerShell), T1027 (Obfuscated Files or Information)
+// Description: Detects PowerShell invocations using Base64-encoded commands or common
+//              in-memory download patterns, and decodes the payload for triage.
+
+let LookbackWindow = 1d;
+let SuspiciousFlags = dynamic(["-enc", "-encodedcommand", "-ec", "-e ", "downloadstring", "downloadfile", "invoke-webrequest", "iwr ", "frombase64string"]);
+
+DeviceProcessEvents
+| where TimeGenerated >= ago(LookbackWindow)
+| where FileName in~ ("powershell.exe", "pwsh.exe")
+| where ProcessCommandLine has_any (SuspiciousFlags)
+// Extract Base64 string following -EncodedCommand variants if present
+| extend EncodedPayload = extract(@"(?i)(?:-e|-ec|-enc|-encodedcommand)\s+([A-Za-z0-9+/=]{20,})", 1, ProcessCommandLine)
+| extend DecodedCommand = iff(isnotempty(EncodedPayload), base64_decode_tostring(EncodedPayload), "")
+// Fallback for UTF-16LE encoded PowerShell strings
+| extend DecodedCommandClean = replace_string(DecodedCommand, "\0", "")
+| project
+    TimeGenerated,
+    DeviceName,
+    AccountName,
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine,
+    ProcessCommandLine,
+    DecodedCommandClean
+| order by TimeGenerated desc
