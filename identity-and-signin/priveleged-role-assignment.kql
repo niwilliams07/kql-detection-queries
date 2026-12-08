@@ -1,0 +1,41 @@
+// Title: High-Privilege Entra ID Role Assignment
+// Data Source: Entra ID Audit Logs (AuditLogs)
+// MITRE ATT&CK: T1098.003 (Account Manipulation: Additional Cloud Roles)
+// Description: Alerts when a user or service principal is added to a Tier-0
+//              Entra ID administrative role.
+
+let LookbackWindow = 1d;
+let HighPrivilegeRoles = dynamic([
+    "Global Administrator",
+    "Privileged Role Administrator",
+    "Security Administrator",
+    "Exchange Administrator",
+    "SharePoint Administrator",
+    "Application Administrator",
+    "Cloud Application Administrator",
+    "Hybrid Identity Administrator"
+]);
+
+AuditLogs
+| where TimeGenerated >= ago(LookbackWindow)
+| where OperationName has_any ("Add member to role", "Add eligible member to role")
+| where Result =~ "success"
+| extend
+    InitiatedByUser = tostring(InitiatedBy.user.userPrincipalName),
+    InitiatedByApp = tostring(InitiatedBy.app.displayName),
+    TargetUser = tostring(TargetResources[0].userPrincipalName),
+    TargetDisplayName = tostring(TargetResources[0].displayName)
+| mv-expand ModifiedProperty = TargetResources[0].modifiedProperties
+| where tostring(ModifiedProperty.displayName) =~ "Role.DisplayName"
+| extend AssignedRole = trim('"', tostring(ModifiedProperty.newValue))
+| where AssignedRole in~ (HighPrivilegeRoles)
+| extend Actor = coalesce(InitiatedByUser, InitiatedByApp, "Unknown")
+| project
+    TimeGenerated,
+    AssignedRole,
+    TargetUser,
+    TargetDisplayName,
+    Actor,
+    OperationName,
+    CorrelationId
+| order by TimeGenerated desc
